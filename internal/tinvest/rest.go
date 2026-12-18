@@ -19,6 +19,11 @@ import (
 
 const contractPrefix = "tinkoff.public.invest.api.contract.v1."
 
+// maxResponseBytes bounds a single API response. The bond directory alone is
+// already ~5 MB and grows with every new issue, so the cap leaves generous
+// headroom; a response past the cap is broken, not valid.
+const maxResponseBytes = 32 << 20
+
 // defaultLimiterInterval paces one request per service group. The documented
 // InstrumentsService REST quota is 200 requests per 60-second window, so 320 ms
 // keeps a small margin; the limiter additionally follows the quota headers the
@@ -491,9 +496,14 @@ func (c *Client) do(ctx context.Context, service, method string, req, out any) e
 	// The gateway reports the live quota on every response, success included.
 	c.limiterFor(service).observe(resp.Header)
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// Read one byte past the cap so an oversized response is detected instead
+	// of silently truncated into invalid JSON.
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
+	}
+	if len(respBody) > maxResponseBytes {
+		return fmt.Errorf("decode %s/%s response: превышен лимит размера ответа (%d байт)", service, method, maxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		retryAfter := time.Duration(0)

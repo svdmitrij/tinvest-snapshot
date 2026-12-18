@@ -162,3 +162,28 @@ func TestLookupCacheWaiterSeesLeaderFailure(t *testing.T) {
 		t.Errorf("requests = %d, want a single coalesced request", hits)
 	}
 }
+
+// TestCallDecodesResponseLargerThanLegacyLimit pins the December 2026 bug:
+// the ~4.6 MB bond directory response exceeded the old 4 MiB read limit and
+// was silently truncated into invalid JSON, so bonds never loaded while the
+// smaller directories kept working.
+func TestCallDecodesResponseLargerThanLegacyLimit(t *testing.T) {
+	const legacyLimit = 4 << 20
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := `{"instruments":[{"figi":"BBG00","ticker":"TEST"}],"pad":"` + strings.Repeat("x", legacyLimit) + `"}`
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL, "tok", "test", 0, time.Millisecond, nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp instrumentsResponse
+	if err := c.call(context.Background(), "InstrumentsService", "Bonds", map[string]string{}, &resp); err != nil {
+		t.Fatalf("call with a %d-byte response: %v", legacyLimit+60, err)
+	}
+	if len(resp.Instruments) != 1 || resp.Instruments[0].Ticker != "TEST" {
+		t.Errorf("instruments = %+v, want one TEST instrument", resp.Instruments)
+	}
+}
