@@ -17,6 +17,11 @@ import (
 
 const contractPrefix = "tinkoff.public.invest.api.contract.v1."
 
+// maxResponseBytes bounds a single API response. The bond directory alone is
+// already ~5 MB and grows with every new issue, so the cap leaves generous
+// headroom; a response past the cap is broken, not valid.
+const maxResponseBytes = 32 << 20
+
 const defaultEnrichmentInterval = 320 * time.Millisecond
 
 // Logf logs a diagnostic line. The token is never passed to it.
@@ -214,9 +219,14 @@ func (c *Client) do(ctx context.Context, service, method string, req, out any) e
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// Read one byte past the cap so an oversized response is detected instead
+	// of silently truncated into invalid JSON.
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
+	}
+	if len(respBody) > maxResponseBytes {
+		return fmt.Errorf("decode %s/%s response: превышен лимит размера ответа (%d байт)", service, method, maxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		retryAfter := time.Duration(0)
